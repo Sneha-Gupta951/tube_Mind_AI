@@ -14,6 +14,8 @@ export async function fetchWithRetry(fetchTrack, signal, onRetry, delay = 1500) 
 
 export function captionMessage(error) {
   switch (error.status) {
+    case 410:
+    case 424: return error.message
     case 404: return 'No captions were found for this video. Try another video with captions.'
     case 413: return 'These captions are too long. Try a shorter video or add an excerpt.'
     case 429: return 'Too many caption requests. Please try again later.'
