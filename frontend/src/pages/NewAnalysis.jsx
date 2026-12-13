@@ -1,3 +1,4 @@
+import { fetchWithRetry, captionMessage } from '../utils/captions.js'
 import { useEffect, useRef, useState } from 'react'
 import { ArrowLeft } from 'lucide-react'
 import { Link, useNavigate, useSearchParams } from 'react-router-dom'
@@ -13,6 +14,7 @@ export default function NewAnalysis({ onResult }) {
   const [error, setError] = useState('')
   const [phase, setPhase] = useState('')
   const [captionError, setCaptionError] = useState('')
+  const [manual, setManual] = useState(false)
   const pending = Boolean(phase)
   const [engine,setEngine] = useState('groq')
   const [retryAt, setRetryAt] = useState(null)
@@ -82,21 +84,29 @@ export default function NewAnalysis({ onResult }) {
     let source = transcript
 
     try {
-      if (!captionError && !source) {
+      if (!manual && !source) {
+        setCaptionError('')
         setPhase('Fetching YouTube captions…')
         try {
-          const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)])
-          const captions = await analyzeTranscript({ video_url: videoUrl }, signal, '/api/v1/captions')
+          const captions = await fetchWithRetry(
+            () => analyzeTranscript({ video_url: videoUrl },
+              AbortSignal.any([controller.signal, AbortSignal.timeout(30_000)]), '/api/v1/captions'),
+            controller.signal,
+            () => setPhase('Retrying YouTube captions…')
+          )
           if (typeof captions.transcript !== 'string' || !captions.transcript.trim()) {
-            throw new Error('No captions found.')
+            setCaptionError(captionMessage({ status: 404 }))
+            return
           }
           source = captions.transcript
           setTranscript(source)
         } catch (failure) {
-          if (!controller.signal.aborted) {
-            setCaptionError(failure instanceof TypeError || failure.name === 'TimeoutError'
-              ? 'Could not load YouTube captions.'
-              : failure.message)
+          if (controller.signal.aborted) return
+          if ([401, 403, 422].includes(failure.status) || (!failure.status &&
+              !(failure instanceof TypeError) && failure.name !== 'TimeoutError')) {
+            setError(failure.message)
+          } else {
+            setCaptionError(captionMessage(failure))
           }
           return
         }
@@ -147,6 +157,7 @@ export default function NewAnalysis({ onResult }) {
           if (parseYouTubeUrl(next) !== parseYouTubeUrl(url)) {
             setTranscript('')
             setFileName('')
+            setManual(false)
             setCaptionError('')
           }
           setUrl(next)
@@ -154,12 +165,20 @@ export default function NewAnalysis({ onResult }) {
         }} />
         {captionError && <>
           <p role="alert">{captionError}</p>
+          <button type="button" className="button secondary" disabled={pending} onClick={() => {
+            setManual(true)
+            setCaptionError('')
+            setError('')
+          }}>Add transcript (optional)</button>
+        </>}
+        {manual && <>
           <label htmlFor="analysis-transcript">Transcript</label>
           <textarea id="analysis-transcript" rows={8} value={transcript} disabled={pending || readingFile} onChange={(event) => { setTranscript(event.target.value); setFileName(''); setError('') }} />
           <label htmlFor="analysis-file">Or load a UTF-8 .txt, .srt or .vtt file</label>
           <input id="analysis-file" type="file" accept=".txt,.srt,.vtt,text/plain" disabled={pending || readingFile} onChange={loadFile} />
           <p>{fileName ? 'Loaded ' + fileName + '. ' : ''}Maximum transcript size is 1,000,000 bytes.</p>
           <button type="button" className="button secondary" disabled={pending || readingFile} onClick={() => {
+            setManual(false)
             setCaptionError('')
             setTranscript('')
             setFileName('')
